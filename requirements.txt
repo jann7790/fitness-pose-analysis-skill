@@ -1,0 +1,10 @@
+# Core dependencies for full-video RTMPose Halpe-26 tracking & rendering
+rtmlib>=0.0.13
+opencv-python-headless>=4.9.0
+onnxruntime>=1.17.0
+scipy>=1.11.0
+pillow>=10.0.0
+numpy>=1.26.0
+
+# Optional: fast local video probing & keyframe extraction without ffmpeg/cv2
+av>=12.0.0
