@@ -218,6 +218,23 @@ def detect_side_and_facing(all_kpts: np.ndarray, all_scores: np.ndarray, side_ar
     return side, facing
 
 
+OBLIQUE_SEP_RATIO = 0.15
+
+
+def lateral_separation_ratio(all_kpts: np.ndarray, all_scores: np.ndarray, idx: np.ndarray, L_shin: float) -> float | None:
+    """How far left/right leg joints sit apart horizontally, in shin lengths (~0 in a true side view).
+
+    Off-axis cameras pull joints at different distances from the lens apart, which fakes a
+    bar-to-midfoot offset of 5-15 cm. Returns None when the far leg is never visible.
+    """
+    ratios = []
+    for r, l in ((R_ANK, L_ANK), (R_KNE, L_KNE), (R_HIP, L_HIP)):
+        ok = idx[(all_scores[idx, r] > 0.4) & (all_scores[idx, l] > 0.4)]
+        if len(ok) >= 10:
+            ratios.append(abs(float(np.median(all_kpts[ok, r, 0] - all_kpts[ok, l, 0]))) / max(1.0, L_shin))
+    return max(ratios) if ratios else None
+
+
 def solve_ideal_deadlift(
     mode: str, p: float, facing: int, ankle, midfoot_x: float, y_bar: float,
     L_shin: float, L_thigh: float, L_torso: float, L_neck: float, L_arm: float,
@@ -516,6 +533,19 @@ def process_video(args):
     L_arm = seg_len("shoulder", "wrist")
     px_per_cm = max(0.5, L_shin / args.tibia_cm)
 
+    # Bar/shoulder-to-midfoot offsets are only meaningful from a near-perpendicular side view
+    sep_ratio = lateral_separation_ratio(all_kpts, all_scores, planted_idx, L_shin) if mode != "pushup" else None
+    if args.view == "auto":
+        oblique = sep_ratio is not None and sep_ratio > OBLIQUE_SEP_RATIO
+    else:
+        oblique = args.view == "oblique"
+    if oblique:
+        print(
+            f"NOTE: oblique camera (left/right leg separation = {sep_ratio if sep_ratio is None else round(sep_ratio, 2)} shin lengths). "
+            "Bar/midfoot offset is not judged; depth and torso angles are approximate. Override with --view side.",
+            flush=True,
+        )
+
     # Guard against bumper-plate occlusion pulling wrist onto plate rim during straight-arm pulls
     if mode in ("conventional", "rdl") and L_arm > 30.0:
         sh_arr = joints_raw["shoulder"]
@@ -659,7 +689,7 @@ def process_video(args):
         p_prog = float(np.clip((sig_y[i] - y_top) / y_span, 0.0, 1.0))
 
         # Midfoot plumb line (for standing lifts)
-        if mode != "pushup":
+        if mode != "pushup" and not oblique:
             plumb_top = TOP_H + 18
             plumb_bot = min(TOP_H + crop_h - 8, int(round(ankle_ref[1] - CROP_Y0 + TOP_H + 45)))
             draw_dashed_line_cv(cv2, canvas, (midfoot_x, plumb_top), (midfoot_x, plumb_bot), (248, 189, 56), thickness=2, dash=10, gap=8)
@@ -693,7 +723,7 @@ def process_video(args):
             if idl is not None:
                 draw_skeleton_cv(cv2, canvas, idl, (130, 235, 0), dashed=True, thick=4, r=5)
 
-            if mode != "pushup" and abs(bar_off_px) > 6:
+            if mode != "pushup" and not oblique and abs(bar_off_px) > 6:
                 wy = int(round(ref_pt_bar[1]))
                 cv2.line(canvas, (int(round(midfoot_x)), wy), (int(round(ref_pt_bar[0])), wy), (10, 214, 255), 3, cv2.LINE_AA)
 
@@ -721,27 +751,33 @@ def process_video(args):
         d.rectangle([0, 0, OUT_W, TOP_H], fill=(12, 18, 32))
         d.line([(0, TOP_H - 1), (OUT_W, TOP_H - 1)], fill=(51, 65, 85), width=2)
         d.text((16, 10), label_title, fill=(248, 250, 252), font=f_title)
-        d.text((16, 40), f"模型：RTMPose Halpe-26（逐幀 {fps:.0f} fps）  |  時間：{(f_start + i) / fps:04.1f}s", fill=(148, 163, 184), font=f_sub)
+        view_note = "  |  斜角拍攝，角度為近似值" if oblique else ""
+        d.text((16, 40), f"模型：RTMPose Halpe-26（逐幀 {fps:.0f} fps）  |  時間：{(f_start + i) / fps:04.1f}s{view_note}", fill=(148, 163, 184), font=f_sub)
 
         is_upright = torso_ang > 72
+        off_str = "不判定" if oblique else f"{bar_off_cm:+.1f}cm"
         if mode in ("conventional", "rdl"):
             neck_str = "中立" if is_upright else f"{neck_ext:+.0f}°"
             neck_col = (0, 230, 130) if is_upright else ((255, 85, 85) if (is_active and neck_ext > 16) else ((255, 214, 10) if (is_active and neck_ext > 10) else (0, 230, 130)))
             bar_col = (255, 85, 85) if (is_active and abs(bar_off_cm) > 4.0) else ((255, 214, 10) if (is_active and abs(bar_off_cm) > 2.5) else (0, 230, 130))
+            if oblique:
+                bar_col = (148, 163, 184)
             cards = [
                 ("次數 Rep", f"{rep_done}", (56, 189, 248)),
                 ("軀幹角", f"{torso_ang:.0f}°", (248, 250, 252)),
                 ("頸椎仰角", neck_str, neck_col),
-                ("槓偏離中足", f"{bar_off_cm:+.1f}cm", bar_col),
+                ("槓偏離中足", off_str, bar_col),
             ]
         elif mode == "squat":
             dep_col = (0, 230, 130) if depth_cm >= 0 else ((255, 214, 10) if depth_cm >= -3.5 else (248, 250, 252))
             bar_col = (255, 85, 85) if (is_active and abs(bar_off_cm) > 4.5) else ((255, 214, 10) if (is_active and abs(bar_off_cm) > 2.8) else (0, 230, 130))
+            if oblique:
+                bar_col = (148, 163, 184)
             cards = [
                 ("次數 Rep", f"{rep_done}", (56, 189, 248)),
                 ("膝關節角", f"{knee_ang:.0f}°", (248, 250, 252)),
                 ("軀幹角", f"{torso_ang:.0f}°", (248, 250, 252)),
-                ("重心偏離", f"{bar_off_cm:+.1f}cm", bar_col),
+                ("重心偏離", off_str, bar_col),
             ]
         elif mode == "pushup":
             line_col = (0, 230, 130) if 170 <= body_line_ang <= 186 else ((255, 214, 10) if 162 <= body_line_ang <= 192 else (255, 85, 85))
@@ -776,7 +812,7 @@ def process_video(args):
             tag_lbl, tag_bg, cue, ccol = "移動", (100, 116, 139), "就位 / 收槓移動中", (148, 163, 184)
         elif mode in ("conventional", "rdl"):
             if is_upright:
-                if abs(bar_off_cm) > 3.5:
+                if not oblique and abs(bar_off_cm) > 3.5:
                     tag_lbl, tag_bg, cue, ccol = "微調", (255, 214, 10), "頂端無折腰  |  夾臀並將槓收貼大腿", (255, 224, 80)
                 else:
                     tag_lbl, tag_bg, cue, ccol = "良好", (0, 230, 130), "鎖定直立穩定（無過度後仰折腰）", (0, 230, 130)
@@ -784,14 +820,18 @@ def process_video(args):
                 warns = []
                 if neck_ext > 15:
                     warns.append(f"收下巴！頸椎抬頭 {neck_ext:+.0f}°")
-                if bar_off_cm > 3.0:
+                if not oblique and bar_off_cm > 3.0:
                     warns.append(f"夾腋下！槓偏前 {bar_off_cm:+.1f}cm")
                 if mode == "conventional" and torso_ang < 25:
                     warns.append("臀微沉、胸挺起")
                 if warns:
                     tag_lbl, tag_bg, cue, ccol = "修正", (255, 85, 85), "  |  ".join(warns), (255, 110, 110)
+                elif oblique:
+                    tag_lbl, tag_bg, cue, ccol = "追蹤", (56, 189, 248), "斜角拍攝，不判定槓軌跡  |  保持核心撐緊", (203, 213, 225)
                 else:
                     tag_lbl, tag_bg, cue, ccol = "良好", (0, 230, 130), "背線與槓軌跡良好！保持核心撐緊", (0, 230, 130)
+        elif mode == "squat" and oblique:
+            tag_lbl, tag_bg, cue, ccol = "追蹤", (56, 189, 248), "斜角拍攝，不判定重心與深度  |  建議從正側面重拍", (203, 213, 225)
         elif mode == "squat":
             warns = []
             if abs(bar_off_cm) > 4.0:
@@ -823,7 +863,7 @@ def process_video(args):
         legend = [((255, 72, 72), "紅實線：RTMPose 實際骨架")]
         if mode != "general":
             legend.append(((0, 235, 130), "綠虛線：目標理想骨架 (IK)"))
-        if mode != "pushup":
+        if mode != "pushup" and not oblique:
             legend.append(((56, 189, 248), "藍虛線：中足垂直線"))
         lx = 18
         for col, txt in legend:
@@ -915,6 +955,14 @@ def process_video(args):
     }
     if mode == "squat" and bottom_frames:
         summary["bottom_max_squat_depth_cm"] = round(float(np.max([m["squat_depth_cm"] for m in bottom_frames])), 2)
+    if mode != "pushup":
+        summary["camera_view"] = "oblique" if oblique else "side"
+        summary["leg_separation_ratio"] = None if sep_ratio is None else round(sep_ratio, 2)
+        if oblique:
+            # Keep raw projections for same-setup comparisons, but never as coaching metrics
+            keys = ("bottom_avg_bar_off_cm", "bottom_max_bar_off_cm", "overall_bar_horiz_range_cm")
+            summary["raw_2d_unreliable"] = {k: summary[k] for k in keys}
+            summary.update({k: None for k in keys})
     if mode == "pushup" and metrics_log:
         summary["min_body_line_deg"] = round(float(np.min([m["body_line_deg"] for m in metrics_log])), 1)
         summary["max_body_line_deg"] = round(float(np.max([m["body_line_deg"] for m in metrics_log])), 1)
@@ -936,6 +984,7 @@ def build_parser():
     p.add_argument("--x-range", default="0.15,0.88", help="Normalized horizontal bounds min,max to filter background gym-goers")
     p.add_argument("--side", default="auto", choices=["auto", "right", "left"], help="Camera-facing side of the lifter")
     p.add_argument("--facing", type=int, default=None, choices=[-1, 1], help="Override facing direction (+1 right, -1 left)")
+    p.add_argument("--view", default="auto", choices=["auto", "side", "oblique"], help="Camera view; 'oblique' disables bar/midfoot offset judgement (default: auto-detect)")
     p.add_argument("--det-freq", type=int, default=15, help="Person detector interval in frames (default: 15)")
     p.add_argument("--rtm-mode", default="balanced", choices=["lightweight", "balanced", "performance"], help="rtmlib speed/accuracy preset")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda", "mps"], help="ONNX Runtime device (default: cpu)")

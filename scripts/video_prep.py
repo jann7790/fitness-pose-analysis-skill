@@ -64,24 +64,40 @@ def parse_crop(crop_str: str | None, W: int, H: int) -> tuple[int, int, int, int
     return (x0, y0, x1, y1)
 
 
-def get_stream_rotation(stream) -> int:
-    rot = 0
-    if hasattr(stream, "metadata") and stream.metadata and "rotate" in stream.metadata:
-        try:
-            rot = int(float(stream.metadata["rotate"]))
-        except Exception:
-            rot = 0
-    if rot == 0 and hasattr(stream, "side_data") and stream.side_data:
-        for sd in stream.side_data:
-            s_type = str(getattr(sd, "type", "")).lower()
-            if "displaymatrix" in s_type or "rotation" in s_type:
-                val = getattr(sd, "rotation", None)
-                if val is not None:
-                    try:
-                        rot = int(round(float(val)))
-                    except Exception:
-                        pass
-    return rot % 360
+def get_ffprobe_rotation(vstream: dict) -> int:
+    """Clockwise display rotation (0/90/180/270) from an ffprobe video stream dict."""
+    tag = vstream.get("tags", {}).get("rotate")
+    if tag is not None:
+        return int(round(float(tag))) % 360
+    for sd in vstream.get("side_data_list", []):
+        if sd.get("rotation") is not None:
+            # Display Matrix angles are counter-clockwise; the legacy "rotate" tag is clockwise
+            return int(round(-float(sd["rotation"]))) % 360
+    return 0
+
+
+def get_rotation(path: str) -> int:
+    """Clockwise rotation (0/90/180/270) needed to display the video upright.
+
+    Current PyAV / FFmpeg no longer expose the "rotate" tag or stream side data, so the
+    Display Matrix is read from the first decoded frame (`frame.rotation`), then ffprobe.
+    """
+    import av
+
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        tag = (stream.metadata or {}).get("rotate")
+        if tag is not None:
+            return int(round(float(tag))) % 360
+        frame = next(container.decode(video=0), None)
+        ccw = getattr(frame, "rotation", None)
+    if ccw is not None:
+        return int(round(-float(ccw))) % 360
+    try:
+        return get_ffprobe_rotation(ffprobe_video_stream(path)[0])
+    except Exception:
+        print("WARNING: could not read rotation metadata; pass --force-portrait if frames come out sideways.", file=sys.stderr)
+        return 0
 
 
 def apply_rotation(img, rot: int, force_portrait: bool = False):
@@ -105,7 +121,7 @@ def probe_video_pyav(path: str) -> dict:
     stream = container.streams.video[0]
     w = stream.width
     h = stream.height
-    rot = get_stream_rotation(stream)
+    rot = get_rotation(path)
     disp_w, disp_h = (h, w) if rot in (90, 270) else (w, h)
     fps = float(stream.average_rate) if stream.average_rate else 30.0
     if stream.duration is not None and stream.time_base is not None:
@@ -135,23 +151,27 @@ def probe_video_pyav(path: str) -> dict:
     }
 
 
-def probe_video_ffprobe(path: str) -> dict:
+def ffprobe_video_stream(path: str) -> tuple[dict, dict]:
+    """Return (video stream dict, format dict) from native or WSL ffprobe."""
     ffprobe = shutil.which("ffprobe")
     if ffprobe:
         cmd = [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
     else:
         cmd = ["wsl", "ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", win_to_wsl_path(path)]
-    raw = subprocess.check_output(cmd, text=True)
-    info = json.loads(raw)
-    vstream = next(s for s in info["streams"] if s.get("codec_type") == "video")
+    info = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
+    return next(s for s in info["streams"] if s.get("codec_type") == "video"), info["format"]
+
+
+def probe_video_ffprobe(path: str) -> dict:
+    vstream, fmt = ffprobe_video_stream(path)
     w, h = int(vstream["width"]), int(vstream["height"])
-    rot = int(float(vstream.get("tags", {}).get("rotate", 0))) % 360
+    rot = get_ffprobe_rotation(vstream)
     disp_w, disp_h = (h, w) if rot in (90, 270) else (w, h)
     rate_str = vstream.get("avg_frame_rate", "30/1")
     num, den = (rate_str.split("/") + ["1"])[:2]
     fps = float(num) / max(1.0, float(den))
-    dur = float(info["format"].get("duration", 0.0))
-    size_bytes = int(info["format"].get("size", os.path.getsize(path)))
+    dur = float(fmt.get("duration", 0.0))
+    size_bytes = int(fmt.get("size", os.path.getsize(path)))
     size_mb = round(size_bytes / (1024 * 1024), 2)
     return {
         "path": os.path.abspath(path),
@@ -231,7 +251,7 @@ def grab_frame_pyav(path: str, target_sec: float, force_portrait: bool = False):
 
     container = av.open(path)
     stream = container.streams.video[0]
-    rot = get_stream_rotation(stream)
+    rot = get_rotation(path)
     tb = float(stream.time_base)
     seek_pts = int(max(0.0, target_sec - 1.5) / tb)
     try:
@@ -342,7 +362,7 @@ def cmd_sheet(args):
 
     container = av.open(args.input)
     stream = container.streams.video[0]
-    rot = get_stream_rotation(stream)
+    rot = get_rotation(args.input)
     tb = float(stream.time_base)
     try:
         container.seek(int(max(0.0, args.start - 1.5) / tb), stream=stream)

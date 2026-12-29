@@ -36,6 +36,8 @@ Phone 4K videos frequently exceed the 100 MB multimodal `read_file` limit and ca
 python scripts/video_prep.py probe "<video_path>"
 ```
 
+`rotation_deg` is the clockwise turn needed to show the video upright; `display_width`/`display_height`, `sheet`, and `grid` already apply it. If frames still come out sideways, pass `--force-portrait`.
+
 - If size > **95 MB** (or before uploading to a remote GPU host), transcode to 720p H.264 (typically shrinks 350 MB -> 8-12 MB and bakes in portrait rotation; auto-falls back to `wsl ffmpeg` on Windows):
 
 ```bash
@@ -81,6 +83,8 @@ Supported `--mode` values:
 - `squat`: Side-view squat IK overlay (shin-torso parallelism, hip-below-knee parallel depth check, knee flexion, midfoot bar path).
 - `pushup`: Side-view push-up alignment overlay (ankle-hip-shoulder straight-line sag/pike check, elbow flexion depth, neutral neck).
 - `general`: Universal Halpe-26 tracker with smoothed skeleton, midfoot plumb line, wrist/hip trails, live joint angles, and JSON telemetry.
+
+**Camera view (`--view auto|side|oblique`)**: `auto` compares how far the left and right leg joints sit apart on screen (> 0.15 shin lengths = oblique). When oblique, the bar/midfoot offset shows as `不判定`, no offset warnings are raised, squat depth is not marked as passed, and the JSON has `camera_view: "oblique"` with the raw offsets moved under `raw_2d_unreliable`. **Never coach bar path or balance from those raw values.** Use `--view side` only if the detection is clearly wrong.
 
 **Keypoint cache**: Inference saves `<output_stem>_kpts.npz`. Re-running with different `--mode`, `--title`, or visual tweaks reloads cached keypoints in ~2s and re-renders in ~20s (pass `--force-infer` to re-run inference).
 
@@ -131,4 +135,4 @@ Read [references/biomechanics-rubrics.md](./references/biomechanics-rubrics.md) 
 2. **Prioritized corrections** (safety-critical spinal/bracing issues first -> alignment/efficiency -> footwear/equipment).
 3. **Concrete gym cues & 5-second drills** (e.g., lat-engagement "armpit squeeze" feel for deadlift bar path).
 4. **Quantitative telemetry summary table** + embedded preview images + clickable file links to outputs.
-5. **Camera-angle honesty**: Always state 2D projection caveats (e.g., an oblique rear-quarter view shifts apparent 2D bar-to-midfoot offset by ~1.5-2.5 cm; single-camera 2D pose cannot measure bilateral valgus/asymmetry).
+5. **Camera-angle honesty**: Always state 2D projection caveats (e.g., an oblique, floor-level view can fake a bar-to-midfoot offset of 5-15 cm and shift torso angle by 10+ deg, so check `camera_view` in the JSON first; single-camera 2D pose cannot measure bilateral valgus/asymmetry).

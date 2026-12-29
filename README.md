@@ -11,6 +11,7 @@ An AI coding-agent skill (`SKILL.md` + executable Python pipeline) for coach-gra
 - **Full-Video 30 fps Pose Tracking + Dynamic IK Overlay (`scripts/run_pose_analysis.py`)**:
   - Uses **RTMPose-m Halpe-26 (`BodyWithFeet`)** — natively predicts **C7/Neck**, **Pelvis**, **Heel**, and **Toe** for midfoot plumb lines and cervical hyperextension measurement.
   - Automatic camera-side & facing-direction detection (`left` / `right`, `+1` / `-1`).
+  - Oblique-camera detection (`--view auto|side|oblique`): stops judging bar/midfoot offset when the angle would fake it.
   - ROI cropping + foreground ankle/height subject locking to ignore background gym-goers.
   - Straight-arm bumper-plate wrist occlusion guard + contralateral wrist fallback + Savitzky-Golay smoothing.
   - True-proportion rigid-body **IK target skeleton** scaled to the lifter's measured limb segment lengths (`conventional`/`deadlift`, `rdl`, `squat`, `pushup`, `general`).
